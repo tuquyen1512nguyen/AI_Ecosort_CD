@@ -1,35 +1,38 @@
 /**
  * EcoSort AI - Frontend API Service
- * Handles communication with the FastAPI backend for waste prediction and health checks.
+ * Handles communication with the FastAPI backend for waste prediction and health diagnostics.
  */
 
-// Cấu hình URL endpoint từ biến môi trường Vite hoặc sử dụng fallback mặc định
 const API_URL =
   (typeof import.meta !== "undefined" && import.meta.env?.VITE_API_URL) ||
   "http://127.0.0.1:8000/api";
+
+export const MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024; // 10MB
 
 /**
  * Gửi file ảnh lên Backend FastAPI để nhận diện và phân loại rác thải.
  *
  * @param {File|Blob} file - Đối tượng hình ảnh từ Input File hoặc Webcam Capture.
- * @returns {Promise<{
- *   class: string,
- *   type: "RECYCLABLE" | "NON_RECYCLABLE" | "HAZARDOUS" | "UNKNOWN",
- *   confidence: number,
- *   color: string,
- *   guide: string
- * }>} Kết quả dự đoán từ mô hình YOLOv8.
- * @throws {Error} Ném lỗi khi thiếu file hoặc API phản hồi lỗi (status != 200).
+ * @param {number|null} confidence - Ngưỡng độ tin cậy tùy chọn (0.0 -> 1.0).
  */
-export async function predictWasteImage(file) {
+export async function predictWasteImage(file, confidence = null) {
   if (!file) {
     throw new Error("Không có tệp hình ảnh nào được chọn.");
+  }
+
+  if (file.size && file.size > MAX_IMAGE_SIZE_BYTES) {
+    throw new Error("Kích thước ảnh vượt quá giới hạn tối đa 10MB.");
   }
 
   const formData = new FormData();
   formData.append("file", file);
 
-  const response = await fetch(`${API_URL}/predict`, {
+  const query =
+    typeof confidence === "number" && confidence >= 0 && confidence <= 1
+      ? `?confidence=${encodeURIComponent(confidence)}`
+      : "";
+
+  const response = await fetch(`${API_URL}/predict${query}`, {
     method: "POST",
     body: formData,
   });
@@ -46,8 +49,7 @@ export async function predictWasteImage(file) {
 
 /**
  * Kiểm tra trạng thái hoạt động của máy chủ Backend API.
- *
- * @returns {Promise<boolean>} True nếu server phản hồi khỏe mạnh.
+ * @returns {Promise<boolean>}
  */
 export async function checkApiHealth() {
   try {
@@ -55,5 +57,20 @@ export async function checkApiHealth() {
     return response.ok;
   } catch {
     return false;
+  }
+}
+
+export const checkServerHealth = checkApiHealth;
+
+/**
+ * Lấy thông tin chẩn đoán chi tiết từ GET /api/health.
+ */
+export async function getApiHealthDetails() {
+  try {
+    const response = await fetch(`${API_URL}/health`, { method: "GET" });
+    if (!response.ok) return { status: "offline" };
+    return await response.json();
+  } catch {
+    return { status: "offline" };
   }
 }
