@@ -1,4 +1,4 @@
-path: D:/Đồ án chuyên ngành 1/waste-detection-main/backend/train/datasets
+path: ./datasets
 
 train: images/train
 val: images/val

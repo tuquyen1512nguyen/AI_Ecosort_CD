@@ -26,12 +26,16 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertIn("/", route_paths)
 
     def test_health_check_endpoint(self):
-        """Verify health_check coroutine returns expected metadata."""
+        """Verify health_check coroutine returns expected metadata and diagnostics."""
         response = asyncio.run(health_check())
         self.assertIsInstance(response, dict)
         self.assertEqual(response.get("status"), "healthy")
         self.assertEqual(response.get("service"), "EcoSort AI Backend")
         self.assertIn("version", response)
+        self.assertEqual(response.get("model_file"), "best.pt")
+        self.assertTrue(response.get("model_exists"))
+        self.assertEqual(response.get("classes_count"), 22)
+        self.assertIn(response.get("device"), {"cpu", "cuda", "unknown"})
 
     def test_root_endpoint(self):
         """Verify root coroutine returns service info and docs link."""
