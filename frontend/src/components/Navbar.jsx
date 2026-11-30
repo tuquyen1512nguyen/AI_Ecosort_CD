@@ -92,6 +92,16 @@ export default function Navbar({ user, setUser }) {
           </NavLink>
 
           <NavLink
+            to="/map"
+            className={({ isActive }) =>
+              isActive ? "nav-item active" : "nav-item"
+            }
+          >
+            <Sparkles size={17} />
+            <span>EcoMap</span>
+          </NavLink>
+
+          <NavLink
             to="/quiz"
             className={({ isActive }) =>
               isActive ? "nav-item active" : "nav-item"
@@ -113,9 +123,21 @@ export default function Navbar({ user, setUser }) {
             </NavLink>
           )}
 
-          {user?.role === "admin" && (
+          {user && (
             <NavLink
               to="/statistics"
+              className={({ isActive }) =>
+                isActive ? "nav-item active" : "nav-item"
+              }
+            >
+              <BarChart3 size={17} />
+              <span>Thống Kê</span>
+            </NavLink>
+          )}
+
+          {user?.role === "admin" && (
+            <NavLink
+              to="/admin"
               className={({ isActive }) =>
                 isActive ? "nav-item active admin-nav" : "nav-item admin-nav"
               }
