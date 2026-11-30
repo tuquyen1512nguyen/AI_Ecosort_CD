@@ -15,7 +15,7 @@
 
 **EcoSort AI** là nền tảng ứng dụng thông minh giải quyết bài toán cốt lõi của cuộc khủng hoảng môi trường đô thị: **Phân loại rác thải tại nguồn**. Nhằm đáp ứng các quy định nghiêm ngặt của Luật Bảo vệ Môi trường và tháo gỡ khó khăn nhận thức của người dân trước ma trận bao bì phức tạp, hệ thống mang đến trải nghiệm phân loại rác tức thời:
 
-* **Nhận diện Thị giác Máy tính Tức thời:** Ứng dụng mô hình **YOLOv8 Nano** được huấn luyện riêng biệt trên 22 phân loại rác sinh hoạt phổ biến, độ chính xác **mAP@0.5 đạt 89.4%**, độ trễ suy luận siêu thấp **< 50ms**.
+* **Nhận diện Thị giác Máy tính:** Ứng dụng mô hình **YOLOv8 Nano** (`backend/weights/best.pt`, 5.97 MB) đã kiểm chứng gồm **22 lớp rác sinh hoạt**; độ trễ suy luận đo thực nghiệm trên CPU (Windows 10 AMD64, PyTorch `2.12.0+cpu`): trung bình **76.82 ms** (P50: **75.90 ms**, P95: **84.29 ms** — xem chi tiết tại [`docs/chapter-06/BENCHMARK_RESULTS.md`](./docs/chapter-06/BENCHMARK_RESULTS.md)). *(Lưu ý: chỉ số `mAP@0.5` cần bộ dữ liệu validation gốc không đi kèm trong repository để tái kiểm chứng).*
 * **Định chuẩn 3 Nhóm Rác Môi trường:** Tự động quy đổi và gắn mã màu nhận diện trực quan:
   * 🟢 **Rác Tái Chế (Recyclable - `#22c55e`):** Chai nhựa, lon kim loại, thùng carton, nắp chai, giấy tái chế.
   * ⚪ **Rác Không Tái Chế / Sinh Hoạt (Non-Recyclable - `#64748b`):** Túi nilon, hộp xốp, que gỗ, ống hút, vỏ bánh kẹo, đồ dùng một lần.

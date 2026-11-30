@@ -22,6 +22,7 @@ class PredictionResponse(BaseModel):
     guide: str = Field(..., description="Chỉ dẫn dọn dẹp và xử lý rác")
     vietnamese_name: Optional[str] = Field(None, description="Tên tiếng Việt của vật thể")
     total_detected: int = Field(default=1, description="Tổng số vật thể rác phát hiện được")
+    inference_time_ms: Optional[float] = Field(default=None, description="Thời gian suy luận AI thực tế (ms)")
     detections: Optional[List[DetectionItem]] = Field(default=[], description="Danh sách chi tiết tất cả vật thể phát hiện được")
 
     model_config = ConfigDict(populate_by_name=True)

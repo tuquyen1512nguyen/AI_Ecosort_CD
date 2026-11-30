@@ -1,0 +1,49 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // Collection: users
+    // - Người dùng chỉ đọc/cập nhật hồ sơ của chính mình.
+    // - CHẶN leo thang đặc quyền: không cho phép user tự nâng role lên 'admin'.
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId)
+        && request.resource.data.role == 'user';
+      allow update: if (
+        isOwner(userId)
+        && request.resource.data.role == resource.data.role
+      ) || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Collection: history
+    // - Người dùng chỉ đọc/tạo lịch sử phân loại của chính mình.
+    match /history/{docId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+    }
+
+    // Collection: misclassifications (Active Learning Feedback)
+    // - Người dùng đã đăng nhập có thể gửi báo lỗi nhận diện.
+    // - Chỉ admin mới được xem toàn bộ danh sách, duyệt hoặc xóa báo lỗi.
+    match /misclassifications/{reportId} {
+      allow create: if isSignedIn();
+      allow read, update, delete: if isAdmin();
+    }
+  }
+}

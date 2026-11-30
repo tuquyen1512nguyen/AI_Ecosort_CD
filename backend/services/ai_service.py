@@ -1,113 +1,182 @@
 """
 EcoSort AI - Computer Vision & Inference Service
-Performs image preprocessing, YOLOv8 object detection, and maps recognized waste items
-to regulatory disposal categories with actionable environmental advice.
+Performs in-memory image preprocessing, non-blocking YOLOv8 object detection via
+threadpool, latency measurement, and mapping of 22 waste classes to 3 categories.
 """
 
+import logging
 import os
-import uuid
-from typing import Any, Dict, Tuple
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
-import cv2
-import numpy as np
-from PIL import Image
-from ultralytics import YOLO
+from fastapi.concurrency import run_in_threadpool
 
 import settings
+from services.image_service import decode_image_bytes
 
-# Khởi tạo mô hình YOLO nạp sẵn trọng số vào bộ nhớ
-model: YOLO = YOLO(settings.DETECTION_MODEL)
+logger = logging.getLogger("ecosort.ai_service")
+
+# Lazy singleton giữ mô hình YOLOv8 (không tải lúc import để tăng tốc khởi động & dễ unit test)
+_model = None
+
+
+def get_model():
+    """Tải mô hình YOLOv8 theo cơ chế lazy singleton."""
+    global _model
+    if _model is None:
+        try:
+            from ultralytics import YOLO
+
+            candidates = [
+                settings.DETECTION_MODEL,
+                str(settings.BASE_DIR / "weights" / "best.pt"),
+                str(settings.BASE_DIR / "train" / "yolov8n.pt"),
+            ]
+            selected = next((p for p in candidates if p and os.path.exists(p)), None)
+            if selected:
+                logger.info("Loading YOLOv8 weights from: %s", selected)
+                _model = YOLO(selected)
+            else:
+                logger.warning("Local weights not found; falling back to yolov8n.pt")
+                _model = YOLO("yolov8n.pt")
+            logger.info("YOLOv8 model ready (%d classes)", len(_model.names))
+        except Exception as exc:
+            logger.error("Failed to load YOLOv8 model: %s", exc)
+            _model = None
+    return _model
 
 
 def classify_waste_type(class_name: str) -> Tuple[str, str, str]:
     """
     Ánh xạ tên nhãn phát hiện từ YOLOv8 sang nhóm phân loại môi trường.
-
-    Args:
-        class_name: Tên lớp vật thể (vd: 'plastic_bottle', 'battery', ...)
-
-    Returns:
-        Tuple gồm (waste_type, color_hex, guide_text)
+    Returns: (waste_type, color_hex, guide_text)
     """
-    # 1. Nhóm rác tái chế (Màu xanh lá)
-    if class_name in settings.RECYCLABLE:
-        return "RECYCLABLE", "#22c55e", "Rửa sạch và bỏ vào thùng tái chế."
+    normalized = (class_name or "").strip().lower().replace(" ", "_")
+    specific_guide = settings.CLASS_SPECIFIC_GUIDES.get(normalized)
 
-    # 2. Nhóm rác không tái chế / rác sinh hoạt thông thường (Màu xám)
-    if class_name in settings.NON_RECYCLABLE:
-        return "NON_RECYCLABLE", "#64748b", "Bỏ vào thùng rác sinh hoạt."
+    if normalized in settings.RECYCLABLE_SET:
+        return (
+            "RECYCLABLE",
+            "#22c55e",
+            specific_guide or "Rửa sạch và bỏ vào thùng tái chế.",
+        )
 
-    # 3. Nhóm rác độc hại / nguy hại gia dụng (Màu đỏ)
-    if class_name in settings.HAZARDOUS:
-        return "HAZARDOUS", "#ef4444", "Cần xử lý riêng, không bỏ chung với rác sinh hoạt."
+    if normalized in settings.NON_RECYCLABLE_SET:
+        return (
+            "NON_RECYCLABLE",
+            "#64748b",
+            specific_guide or "Bỏ vào thùng rác sinh hoạt.",
+        )
 
-    # Nhóm không xác định
+    if normalized in settings.HAZARDOUS_SET:
+        return (
+            "HAZARDOUS",
+            "#ef4444",
+            specific_guide or "Cần xử lý riêng, không bỏ chung với rác sinh hoạt.",
+        )
+
     return "UNKNOWN", "#64748b", "Chưa có hướng dẫn xử lý."
 
 
-async def predict_waste_image(file) -> Dict[str, Any]:
+def _run_yolo_predict(model, image_cv, conf_threshold: float):
+    """Hàm chạy đồng bộ dùng bên trong run_in_threadpool."""
+    return model.predict(image_cv, conf=conf_threshold, verbose=False)
+
+
+async def predict_waste_image(
+    file,
+    conf_threshold: Optional[float] = None,
+    file_content: Optional[bytes] = None,
+) -> Dict[str, Any]:
     """
-    Xử lý tệp hình ảnh tải lên, chuyển đổi không gian màu, chạy suy luận YOLOv8
-    và trả về thông tin phân loại hoàn chỉnh.
-
-    Args:
-        file: UploadFile đối tượng từ FastAPI request
-
-    Returns:
-        Dictionary chứa tên class, nhóm rác, độ tin cậy và hướng dẫn xử lý
+    Giải mã ảnh trực tiếp trong RAM (không ghi rác ra ổ đĩa), chạy suy luận YOLOv8
+    trong threadpool và trả về danh sách đa vật thể kèm thời gian suy luận thực tế (ms).
     """
-    # Đảm bảo thư mục lưu trữ ảnh tạm tồn tại
-    os.makedirs("uploads", exist_ok=True)
+    if conf_threshold is None or not isinstance(conf_threshold, (int, float)):
+        conf_threshold = settings.CONFIDENCE_THRESHOLD
 
-    # Đặt tên file duy nhất bằng UUID để tránh xung đột ghi đè
-    file_name = f"{uuid.uuid4()}_{file.filename}"
-    file_path = os.path.join("uploads", file_name)
+    content = file_content if file_content is not None else await file.read()
+    if not content:
+        raise ValueError("Tệp ảnh tải lên trống hoặc không có nội dung hợp lệ.")
 
-    # Đọc dữ liệu nhị phân của ảnh tải lên và ghi tạm ra đĩa
-    content = await file.read()
-    with open(file_path, "wb") as f:
-        f.write(content)
+    try:
+        image_cv = decode_image_bytes(content)
+    except Exception as exc:
+        raise ValueError(f"Tệp tải lên không phải hình ảnh hợp lệ hoặc đã bị hỏng: {exc}") from exc
 
-    # Tiền xử lý ma trận ảnh với PIL và OpenCV
-    with Image.open(file_path) as image:
-        image_rgb = image.convert("RGB")
-        image_np = np.array(image_rgb)
-    image_cv = cv2.cvtColor(image_np, cv2.COLOR_RGB2BGR)
-
-    # Thực thi suy luận với mô hình YOLOv8 theo ngưỡng tin cậy cấu hình
-    conf_threshold = getattr(settings, "CONFIDENCE_THRESHOLD", 0.5)
-    results = model.predict(image_cv, conf=conf_threshold)
-
-    names = model.names
-    detected_class = None
-    confidence = 0.0
-
-    # Trích xuất bounding box đầu tiên có độ tin cậy cao nhất
-    for result in results:
-        boxes = result.boxes
-        if len(boxes) > 0:
-            cls_id = int(boxes[0].cls[0])
-            confidence = float(boxes[0].conf[0]) * 100
-            detected_class = names[cls_id]
-            break
-
-    # Trường hợp không phát hiện được vật thể rác nào vượt ngưỡng tin cậy
-    if detected_class is None:
+    model = get_model()
+    if model is None:
         return {
-            "class": "Không nhận diện được",
+            "class": "Mô hình chưa sẵn sàng",
+            "vietnamese_name": "Không xác định",
             "type": "UNKNOWN",
-            "confidence": 0,
+            "confidence": 0.0,
             "color": "#64748b",
-            "guide": "Vui lòng thử ảnh khác rõ hơn.",
+            "guide": "Không thể nạp trọng số mô hình AI. Vui lòng kiểm tra backend/weights/best.pt.",
+            "total_detected": 0,
+            "inference_time_ms": 0.0,
+            "detections": [],
         }
 
-    # Ánh xạ nhãn sang nhóm môi trường và lấy hướng dẫn xử lý
-    waste_type, color, guide = classify_waste_type(detected_class)
+    start_ts = time.perf_counter()
+    results = await run_in_threadpool(_run_yolo_predict, model, image_cv, float(conf_threshold))
+    elapsed_ms = round((time.perf_counter() - start_ts) * 1000, 2)
 
+    names = model.names
+    detections: List[Dict[str, Any]] = []
+
+    for result in results:
+        boxes = result.boxes
+        if boxes is not None and len(boxes) > 0:
+            for box in boxes:
+                cls_id = int(box.cls[0].item() if hasattr(box.cls[0], "item") else box.cls[0])
+                conf = float(box.conf[0].item() if hasattr(box.conf[0], "item") else box.conf[0]) * 100
+                cls_name = names.get(cls_id, f"class_{cls_id}") if isinstance(names, dict) else names[cls_id]
+                waste_type, color, guide = classify_waste_type(cls_name)
+                vn_name = settings.VIETNAMESE_NAMES.get(cls_name, cls_name)
+
+                xyxy: List[float] = []
+                if hasattr(box, "xyxy") and len(box.xyxy) > 0:
+                    raw_xyxy = box.xyxy[0].tolist() if hasattr(box.xyxy[0], "tolist") else []
+                    xyxy = [round(float(c), 1) for c in raw_xyxy]
+
+                detections.append(
+                    {
+                        "class": cls_name,
+                        "vietnamese_name": vn_name,
+                        "type": waste_type,
+                        "confidence": round(conf, 2),
+                        "color": color,
+                        "guide": guide,
+                        "box": xyxy,
+                    }
+                )
+
+    # Sắp xếp giảm dần theo độ tin cậy
+    detections.sort(key=lambda item: item["confidence"], reverse=True)
+
+    if not detections:
+        return {
+            "class": "Không nhận diện được",
+            "vietnamese_name": "Không nhận diện được",
+            "type": "UNKNOWN",
+            "confidence": 0.0,
+            "color": "#64748b",
+            "guide": "Vui lòng chụp lại ảnh rõ nét hơn, đưa vật thể vào trung tâm khung hình và đảm bảo đủ ánh sáng.",
+            "total_detected": 0,
+            "inference_time_ms": elapsed_ms,
+            "detections": [],
+        }
+
+    primary = detections[0]
     return {
-        "class": detected_class.replace("_", " "),
-        "type": waste_type,
-        "confidence": round(confidence, 2),
-        "color": color,
-        "guide": guide,
+        "class": primary["class"],
+        "vietnamese_name": primary["vietnamese_name"],
+        "type": primary["type"],
+        "confidence": primary["confidence"],
+        "color": primary["color"],
+        "guide": primary["guide"],
+        "total_detected": len(detections),
+        "inference_time_ms": elapsed_ms,
+        "detections": detections,
     }
